@@ -1,0 +1,517 @@
+<script>
+/* ======= تعريف الصفحات وفق الدور ======= */
+const PAGES = [
+  { key:'dashboard', title:'لوحة التحكم',       icon:'📊', order:1, roles:['viewer','reg','vitals','doctor','donation','dataentry','admin'] },
+  { key:'donors',    title:'نقطة التسجيل',     icon:'📝', order:2, roles:['reg','dataentry','admin'] },
+  { key:'vitals',    title:'العلامات الحيوية',  icon:'❤️', order:3, roles:['vitals','admin'] },
+  { key:'doctor',    title:'الطبيب',            icon:'🩺', order:4, roles:['doctor','admin'] },
+  { key:'donation',  title:'التبرع',           icon:'🩸', order:5, roles:['donation','admin'] },
+  { key:'export',    title:'التقارير والتصدير', icon:'📄', order:6, roles:['dataentry','admin'] },
+  { key:'account',   title:'حسابي',            icon:'👤', order:7, roles:['viewer','reg','vitals','doctor','donation','dataentry','admin'] },
+  { key:'admin',     title:'إدارة المستخدمين',  icon:'⚙️', order:8, roles:['admin'] },
+];
+function canAccess(role, allowed){ return allowed.includes(role) || role==='admin'; }
+
+/* ======= حالة التطبيق ======= */
+let CURRENT_ROLE = 'viewer';
+let TOKEN = null;
+let lookups = {};
+let page=1, pageSize=50;
+let chGender, chDaily, chBloodGroup, chAge;
+
+/* ======= إقلاع التطبيق ======= */
+document.addEventListener('DOMContentLoaded', () => {
+  loadTheme();
+  google.script.run.withSuccessHandler(populateLookups).getLookups();
+
+  TOKEN = localStorage.getItem('bd_token') || null;
+  if (TOKEN) {
+    google.script.run.withSuccessHandler(s=>{
+      if (s && s.ok) { CURRENT_ROLE = s.role; bootAfterLogin(s); }
+      else showLogin();
+    }).getSession(TOKEN);
+  } else {
+    showLogin();
+  }
+});
+
+/* ======= تسجيل الدخول/الخروج ======= */
+let _loginUxBooted = false;
+function showLogin(){
+  document.getElementById('app_root').style.display = 'none';
+  document.getElementById('page_login').style.display = '';
+  if (!_loginUxBooted) { initLoginUX(); _loginUxBooted = true; }
+  const uid = document.getElementById('u_userid');
+  if (uid) uid.focus();
+}
+function login(){
+  const userIdRaw = val('u_userid'); const pwd = val('u_pwd');
+  const userId = toAsciiDigits(userIdRaw);
+  if (!userId || !pwd){ setText('login_msg','أدخل رقم المستخدم وكلمة السر'); return; }
+  google.script.run.withSuccessHandler(res=>{
+    TOKEN = res.token; localStorage.setItem('bd_token', TOKEN);
+    CURRENT_ROLE = res.role;
+    bootAfterLogin(res);
+  }).withFailureHandler(e=>{
+    setText('login_msg', e.message || 'فشل تسجيل الدخول');
+  }).authLogin(userId, pwd);
+}
+function bootAfterLogin(sessionInfo){
+  document.getElementById('page_login').style.display = 'none';
+  document.getElementById('app_root').style.display = '';
+
+  const ub = document.getElementById('userBadge');
+  const nameOrId = sessionInfo.fullName ? `${sessionInfo.fullName} (${sessionInfo.userId})` : sessionInfo.userId;
+  ub.textContent = `المستخدم: ${nameOrId} — الدور: ${sessionInfo.role}`;
+
+  renderSidebar(sessionInfo.role);
+
+  // الصفحة الافتراضية حسب الدور
+  let defaultPage = 'dashboard';
+  if (sessionInfo.role==='reg') defaultPage='donors';
+  else if (sessionInfo.role==='vitals') defaultPage='vitals';
+  else if (sessionInfo.role==='doctor') defaultPage='doctor';
+  else if (sessionInfo.role==='donation') defaultPage='donation';
+  else if (sessionInfo.role==='dataentry') defaultPage='donors';
+  else if (sessionInfo.role==='admin') defaultPage='admin';
+
+  openPage(defaultPage);
+  refresh(); // KPIs + جدول التسجيل
+  refreshVitalsQueue(); refreshDoctorQueue(); refreshDonationQueue();
+}
+function logout(){
+  localStorage.removeItem('bd_token');
+  TOKEN = null; CURRENT_ROLE = 'viewer';
+  showLogin();
+}
+
+/* ======= السايدبار والملاحة ======= */
+function renderSidebar(role){
+  const nav = document.getElementById('nav');
+  nav.innerHTML = '';
+  PAGES.sort((a,b)=>a.order-b.order).forEach(p=>{
+    if (!canAccess(role, p.roles)) return;
+    const a = document.createElement('a');
+    a.className = 'navItem';
+    a.dataset.page = p.key;
+    a.innerHTML = `<span>${p.icon}</span><span>${p.title}</span>`;
+    a.onclick = () => { openPage(p.key); hideSidebarOnMobile(); };
+    nav.appendChild(a);
+  });
+}
+function openPage(key){
+  document.querySelector('#pageTitle').textContent = (PAGES.find(p=>p.key===key)?.title) || '';
+  document.querySelectorAll('#nav .navItem').forEach(it=>{
+    it.classList.toggle('active', it.dataset.page===key);
+  });
+
+  const pageWrapper = document.getElementById('pageWrapper');
+  pageWrapper.innerHTML = '<div class="muted" style="padding:20px;text-align:center;">Loading...</div>'; // Show a loading indicator
+
+  google.script.run
+    .withSuccessHandler(html => {
+      pageWrapper.innerHTML = html;
+
+      // After loading content, run the refresh functions
+      if (key==='dashboard') {
+        refresh();
+      } else if (key==='donors') {
+        refresh(); // For the table
+        populateLookups(lookups); // Repopulate dropdowns in the form
+      } else if (key==='vitals') {
+        refreshVitalsQueue();
+      } else if (key==='doctor') {
+        refreshDoctorQueue();
+        populateLookups(lookups); // For the deferral reasons dropdown
+      } else if (key==='donation') {
+        refreshDonationQueue();
+      } else if (key==='admin') {
+        adminRefreshUsers();
+      }
+    })
+    .withFailureHandler(err => {
+      pageWrapper.innerHTML = `<div style="color:red;padding:20px;">Error loading page: ${err.message}</div>`;
+    })
+    .getPageContent(key);
+}
+
+/* ======= إظهار/إخفاء السايدبار ======= */
+function toggleSidebar(){ document.getElementById('sidebar').classList.toggle('hidden'); }
+function hideSidebarOnMobile(){ if (window.innerWidth <= 900) document.getElementById('sidebar').classList.add('hidden'); }
+
+/* ======= القوائم المنسدلة ======= */
+function populateLookups(o){
+  lookups = o||{};
+  fill('f_gender', o.genders);
+  fill('f_bg', o.bloodGroups);
+  fill('f_def', o.deferralReasons, true);
+  fill('f_elig', o.eligibilities);
+}
+function fill(id, arr, allowEmpty){
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.innerHTML = allowEmpty ? '<option value=""></option>' : '';
+  (arr||[]).forEach(v => {
+    const op = document.createElement('option'); op.value=v; op.textContent=v; el.appendChild(op);
+  });
+}
+
+/* ======= عمليات التسجيل العامة ======= */
+function submitForm(){
+  const d = {
+    Date: val('f_date'), Campaign: val('f_campaign'), Location: val('f_location'),
+    FullName: val('f_name'), NationalID: val('f_nid'), Age: val('f_age'), Gender: val('f_gender'),
+    BloodGroup: val('f_bg'), Phone: val('f_phone'), Notes: val('f_notes'), StaffName: val('f_staff')
+  };
+  if (!d.FullName) return say('الاسم مطلوب');
+  google.script.run.withSuccessHandler(res => {
+    say('تم الحفظ، رقم التذكرة: ' + (res.ticket||''));
+    clearForm(); refresh(); refreshVitalsQueue();
+  }).withFailureHandler(e=> say(e.message || 'فشل الحفظ')).addDonor(d, TOKEN);
+}
+function refresh(){
+  const opts = { page:1, pageSize:50, q: val('q') };
+  google.script.run.withSuccessHandler(renderList).withFailureHandler(e=>{
+    say(e.message || 'فشل التحميل');
+  }).listDonors(opts, TOKEN);
+
+  google.script.run.withSuccessHandler(series=>renderDaily(series)).getDailyAcceptedSeries(TOKEN);
+}
+function renderList(res){
+  const { data, total, kpis } = res;
+  setText('k_total', kpis.total);
+  setText('k_acc', kpis.accepted);
+  setText('k_def', kpis.deferred);
+  setText('k_units', kpis.units);
+  setText('k_rate', (kpis.rate*100).toFixed(0)+'%');
+
+  const tb = document.getElementById('rows'); if (tb){ tb.innerHTML=''; }
+  (data||[]).forEach(r => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${r.Date||''}</td>
+      <td>${r.FullName||''}</td>
+      <td>${r.Gender||''}</td>
+      <td><span class="pill">${r.BloodGroup||''}</span></td>
+      <td>${r.Location||''}</td>
+      <td class="muted">${r.Phone||''}</td>
+    `;
+    if (tb) tb.appendChild(tr);
+  });
+  const pager = document.getElementById('pager'); if (pager) pager.textContent = `عدد السجلات: ${total}`;
+
+  // Render all dashboard charts if the dashboard is visible
+  if (document.getElementById('ch_gender')) {
+    renderGender(kpis);
+    renderBloodGroupChart(kpis);
+    renderAgeChart(kpis);
+  }
+}
+
+/* ======= الرسوم (Chart.js) ======= */
+function renderGender(kpis){
+  const g = (kpis && kpis.genderDist) ? kpis.genderDist : {};
+  const gLabels = Object.keys(g), gVals = Object.values(g);
+  const ctx = document.getElementById('ch_gender'); if (!ctx) return;
+  if (!chGender){
+    chGender = new Chart(ctx.getContext('2d'), { type:'pie', data:{ labels:gLabels, datasets:[{ data:gVals }] } });
+  } else {
+    chGender.data.labels = gLabels; chGender.data.datasets[0].data = gVals; chGender.update();
+  }
+}
+function renderDaily(series){
+  const labels = (series||[]).map(x=>x.date);
+  const vals = (series||[]).map(x=>x.accepted);
+  const ctx = document.getElementById('ch_daily'); if (!ctx) return;
+  if(!chDaily){
+    chDaily = new Chart(ctx.getContext('2d'), {
+      type:'line',
+      data:{ labels, datasets:[{ label:'المقبولون/يوم', data: vals, tension:0.3 }] }
+    });
+  } else {
+    chDaily.data.labels = labels; chDaily.data.datasets[0].data = vals; chDaily.update();
+  }
+}
+
+/* ======= طابور العلامات الحيوية ======= */
+function refreshVitalsQueue(){
+  const body = document.getElementById('rows_vitals'); if(!body) return;
+  google.script.run.withSuccessHandler(list=>{
+    body.innerHTML = '';
+    (list||[]).forEach(r=>{
+      const id = sanitizeId(r.Ticket);
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${r.Ticket}</td>
+        <td>${r.FullName||''}</td>
+        <td>${r.Age||''}</td>
+        <td><input id="hb_${id}"  type="number" step="0.1" value="${r.Hemoglobin||''}" style="max-width:90px"></td>
+        <td><input id="sys_${id}" type="number" value="${r.BP_Systolic||''}" style="max-width:90px"></td>
+        <td><input id="dia_${id}" type="number" value="${r.BP_Diastolic||''}" style="max-width:90px"></td>
+        <td><button onclick="vitalsSubmit('${escapeStr(r.Ticket)}')">إرسال للطبيب</button></td>
+      `;
+      body.appendChild(tr);
+    });
+  }).listQueue('vitals', TOKEN);
+}
+function vitalsSubmit(ticket){
+  const id = sanitizeId(ticket);
+  const payload = {
+    ticket,
+    Hemoglobin: document.getElementById('hb_'+id)?.value || '',
+    BP_Systolic: document.getElementById('sys_'+id)?.value || '',
+    BP_Diastolic: document.getElementById('dia_'+id)?.value || ''
+  };
+  google.script.run.withSuccessHandler(()=>{
+    say('تم الإرسال للطبيب');
+    refreshVitalsQueue(); refreshDoctorQueue();
+  }).withFailureHandler(e=> say(e.message || 'فشل التحديث')).stationVitalsUpdate(payload, TOKEN);
+}
+
+/* ======= طابور الطبيب ======= */
+function refreshDoctorQueue(){
+  const body = document.getElementById('rows_doctor'); if(!body) return;
+  google.script.run.withSuccessHandler(list=>{
+    body.innerHTML = '';
+    (list||[]).forEach(r=>{
+      const id = sanitizeId(r.Ticket);
+      const defOps = (lookups.deferralReasons||[]).map(x=>`<option value="${x}">${x}</option>`).join('');
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${r.Ticket}</td>
+        <td>${r.FullName||''}</td>
+        <td>${r.Hemoglobin||''}</td>
+        <td>${(r.BP_Systolic||'')+'/'+(r.BP_Diastolic||'')}</td>
+        <td>
+          <select id="elig_${id}">
+            <option value="Accepted">Accepted</option>
+            <option value="Deferred">Deferred</option>
+          </select>
+        </td>
+        <td><select id="def_${id}"><option value=""></option>${defOps}</select></td>
+        <td><input id="notes_${id}" placeholder="ملاحظات..." style="max-width:200px"></td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap">
+          <button onclick="doctorDecide('${escapeStr(r.Ticket)}', false)">اعتماد</button>
+          <button onclick="doctorDecide('${escapeStr(r.Ticket)}', true)">اعتماد + طباعة</button>
+          <button class="btn-ghost" onclick="sendBackFromDoctor('${escapeStr(r.Ticket)}')">إرجاع للفحص</button>
+        </td>
+      `;
+      body.appendChild(tr);
+    });
+  }).listQueue('doctor', TOKEN);
+}
+
+function sendBackFromDoctor(ticket) {
+  if (!confirm(`هل أنت متأكد من إرجاع التذكرة ${ticket} لمرحلة فحص العلامات الحيوية؟`)) {
+    return;
+  }
+  const payload = { ticket: ticket, from: 'doctor', to: 'vitals' };
+  google.script.run
+    .withSuccessHandler(() => {
+      say('تم إرجاع المتبرع للمرحلة السابقة.');
+      refreshDoctorQueue(); // Refresh current queue
+      refreshVitalsQueue(); // Refresh target queue
+    })
+    .withFailureHandler(e => say(e.message || 'فشل الإرجاع'))
+    .stationSendBack(payload, TOKEN);
+}
+function doctorDecide(ticket, withPrint){
+  const id = sanitizeId(ticket);
+  const elig = document.getElementById('elig_'+id)?.value || 'Accepted';
+  const def  = document.getElementById('def_'+id)?.value || '';
+  const notes= document.getElementById('notes_'+id)?.value || '';
+  const payload = { ticket, eligibility: elig, deferralReason: def, notes };
+  google.script.run.withSuccessHandler(()=>{
+    say('تم اعتماد القرار');
+    refreshDoctorQueue(); refreshDonationQueue(); refresh();
+    if (withPrint) printSlip(ticket);
+  }).withFailureHandler(e=> say(e.message || 'فشل الاعتماد')).stationDoctorDecision(payload, TOKEN);
+}
+
+/* ======= طابور غرفة التبرع ======= */
+function refreshDonationQueue(){
+  const body = document.getElementById('rows_donation'); if(!body) return;
+  google.script.run.withSuccessHandler(list=>{
+    body.innerHTML = '';
+    (list||[]).forEach(r=>{
+      const id = sanitizeId(r.Ticket);
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${r.Ticket}</td>
+        <td>${r.FullName||''}</td>
+        <td><input id="units_${id}" type="number" value="${r.UnitsCollected||1}" style="max-width:90px"></td>
+        <td><input id="staff_${id}" placeholder="اسم الموظف" style="max-width:160px" value=""></td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap">
+          <button onclick="donationComplete('${escapeStr(r.Ticket)}', false)">إتمام</button>
+          <button onclick="donationComplete('${escapeStr(r.Ticket)}', true)">إتمام + طباعة</button>
+        </td>
+      `;
+      body.appendChild(tr);
+    });
+  }).listQueue('donation', TOKEN);
+}
+function donationComplete(ticket, withPrint){
+  const id = sanitizeId(ticket);
+  const payload = {
+    ticket,
+    units: document.getElementById('units_'+id)?.value || 1,
+    staff: document.getElementById('staff_'+id)?.value || ''
+  };
+  google.script.run.withSuccessHandler(()=>{
+    say('تم إتمام عملية التبرع');
+    refreshDonationQueue(); refresh();
+    if (withPrint) printSlip(ticket);
+  }).withFailureHandler(e=> say(e.message || 'فشل الإتمام')).stationDonationComplete(payload, TOKEN);
+}
+
+/* ======= طباعة إشعار القرار ======= */
+function printSlip(ticket){
+  google.script.run.withSuccessHandler(res=>{
+    downloadB64(res.name, res.mime, res.b64);
+  }).withFailureHandler(e=> say(e.message || 'تعذر طباعة الإشعار')).printDecisionSlip(ticket, TOKEN, 'pdf');
+}
+
+/* ======= التصدير العام ======= */
+function downloadB64(filename, mime, b64){
+  const a = document.createElement('a');
+  a.href = `data:${mime};base64,${b64}`;
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function exportDaily(fmt){
+  const date = val('date_export');
+  if(!date){ say('اختر التاريخ'); return; }
+  google.script.run.withSuccessHandler(res=>{ downloadB64(res.name, res.mime, res.b64); })
+    .withFailureHandler(e=>say(e.message || 'فشل التصدير'))
+    .exportDailyReport({date, format: fmt}, TOKEN);
+}
+function exportFinal(fmt){
+  google.script.run.withSuccessHandler(res=>{ downloadB64(res.name, res.mime, res.b64); })
+    .withFailureHandler(e=>say(e.message || 'غير مصرح أو فشل التصدير'))
+    .exportFinalReport({format: fmt}, TOKEN);
+}
+
+/* ======= “حسابي” تغيير كلمة السر ======= */
+function changeMyPassword(){
+  const oldPwd = val('cp_old'), newPwd = val('cp_new');
+  if(!newPwd) return setText('cp_msg','أدخل كلمة سر جديدة');
+  google.script.run.withSuccessHandler(()=>{
+    setText('cp_msg','تم التغيير بنجاح');
+    const a = document.getElementById('cp_old'); if(a) a.value='';
+    const b = document.getElementById('cp_new'); if(b) b.value='';
+  }).withFailureHandler(e=>{
+    setText('cp_msg', e.message || 'فشل تغيير كلمة السر');
+  }).changeOwnPassword(oldPwd, newPwd, TOKEN);
+}
+
+/* ======= إدارة المستخدمين (Admin) ======= */
+function adminRefreshUsers(){
+  google.script.run.withSuccessHandler(list=>{
+    document.getElementById('users_list').textContent = JSON.stringify(list, null, 2);
+  }).withFailureHandler(e=>say(e.message || 'فشل تحميل المستخدمين')).usersList(TOKEN);
+}
+function adminUpsertUser(){
+  const u = {
+    UserID: val('a_uid'),
+    FullName: val('a_name'),
+    Role: val('a_role'),
+    PasswordHash: '',
+    IsActive: (val('a_active')==='true'),
+    Notes: val('a_notes')
+  };
+  if (!u.UserID) return say('رقم المستخدم مطلوب');
+  google.script.run.withSuccessHandler(()=>{ say('تم الحفظ'); adminRefreshUsers(); })
+    .withFailureHandler(e=>say(e.message || 'فشل الحفظ')).userUpsert(u, TOKEN);
+}
+function adminSetPassword(){
+  const uid = val('p_uid'), pwd = val('p_pwd');
+  if(!uid || !pwd) return say('أدخل رقم المستخدم وكلمة السر');
+  google.script.run.withSuccessHandler(()=>{ say('تم تعيين كلمة السر'); })
+    .withFailureHandler(e=>say(e.message || 'فشل تعيين كلمة السر')).setUserPassword(uid, pwd, TOKEN);
+}
+function adminLockUser(lock){
+  const uid = val('a_uid');
+  if(!uid) return say('أدخل رقم المستخدم');
+  google.script.run.withSuccessHandler(()=>{
+    say(lock?'تم قفل المستخدم':'تم فتح المستخدم');
+    adminRefreshUsers();
+  }).withFailureHandler(e=>say(e.message || 'فشل التحديث'))
+    .userSetActive(uid, !lock, TOKEN); // lock=true => isActive=false
+}
+
+/* ======= واجهة تسجيل الدخول (ترحيب + كشف الدور) ======= */
+function initLoginUX(){
+  const uid = document.getElementById('u_userid');
+  const pwd = document.getElementById('u_pwd');
+  if (uid){
+    uid.addEventListener('input', debounce(()=>{ previewUser(); }, 300));
+    uid.addEventListener('keydown', e=>{ if(e.key==='Enter'){ document.getElementById('u_pwd')?.focus(); } });
+  }
+  if (pwd){
+    pwd.addEventListener('keydown', e=>{ if(e.key==='Enter'){ login(); } });
+  }
+}
+function previewUser(){
+  const raw = document.getElementById('u_userid')?.value || '';
+  const userId = toAsciiDigits(raw).trim();
+  const nameEl = document.getElementById('welcome_name');
+  const roleEl = document.getElementById('welcome_role');
+  if (!userId){
+    if (nameEl) nameEl.textContent = 'ضيفنا الكريم';
+    if (roleEl){ roleEl.style.display='none'; roleEl.textContent=''; }
+    return;
+  }
+  google.script.run.withSuccessHandler(res=>{
+    if (res && res.ok){
+      if (nameEl) nameEl.textContent = res.fullName || ('المستخدم '+userId);
+      if (roleEl){
+        roleEl.textContent = (res.role||'').toUpperCase();
+        roleEl.style.display = res.role ? '' : 'none';
+      }
+    } else {
+      if (nameEl) nameEl.textContent = 'ضيفنا الكريم';
+      if (roleEl){ roleEl.style.display='none'; roleEl.textContent=''; }
+    }
+  }).withFailureHandler(()=>{
+    if (nameEl) nameEl.textContent = 'ضيفنا الكريم';
+    if (roleEl){ roleEl.style.display='none'; roleEl.textContent=''; }
+  }).getUserDisplayName(userId);
+}
+function togglePwdVisibility(){
+  const pwd = document.getElementById('u_pwd');
+  if (!pwd) return;
+  pwd.type = (pwd.type === 'password') ? 'text' : 'password';
+}
+
+/* ======= المظهر الداكن ======= */
+function loadTheme(){
+  const saved = localStorage.getItem('theme') || 'light';
+  document.documentElement.setAttribute('data-theme', saved);
+  const btn = document.getElementById('themeToggle');
+  if (btn) btn.textContent = saved==='dark' ? '☀️' : '🌙';
+}
+function toggleTheme(){
+  const cur = document.documentElement.getAttribute('data-theme') || 'light';
+  const next = cur==='dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('theme', next);
+  const btn = document.getElementById('themeToggle');
+  if (btn) btn.textContent = next==='dark' ? '☀️' : '🌙';
+}
+
+/* ======= أدوات مساعدة ======= */
+function debounce(fn, ms){ let t; return (...a)=>{ clearTimeout(t); t=setTimeout(()=>fn(...a), ms); }; }
+function toAsciiDigits(s){
+  const map = {'٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9'};
+  return String(s||'').replace(/[٠-٩]/g, d => map[d]);
+}
+function val(id){ const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+function setText(id,v){ const el = document.getElementById(id); if(el) el.textContent = v; }
+function say(t){ setText('msg', t); const lg = document.getElementById('login_msg'); if(lg && t) lg.textContent=t; setTimeout(()=>{ setText('msg',''); if(lg) lg.textContent=''; }, 2000); }
+function sanitizeId(s){ return String(s||'').replace(/[^A-Za-z0-9_]/g,'_'); }
+function escapeStr(s){ return String(s||'').replace(/\\/g,'\\\\').replace(/'/g,'\\\''); }
+function clearForm(){
+  ['f_date','f_campaign','f_location','f_name','f_nid','f_age','f_gender','f_bg','f_phone','f_staff','f_notes']
+    .forEach(id=>{ const el = document.getElementById(id); if(el) el.value=''; });
+}
+</script>

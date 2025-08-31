@@ -1,0 +1,43 @@
+<section data-page="admin" class="page" style="display:none">
+  <div class="card">
+    <h3 style="margin:0 0 8px">إدارة المستخدمين</h3>
+    <div class="grid grid-3">
+      <div><label>رقم المستخدم</label><input id="a_uid" placeholder="مثال: 1001"></div>
+      <div><label>الاسم</label><input id="a_name" placeholder="الاسم الكامل"></div>
+      <div>
+        <label>الدور</label>
+        <select id="a_role">
+          <option value="admin">Admin</option>
+          <option value="dataentry">DataEntry</option>
+          <option value="viewer">Viewer</option>
+          <option value="reg">Reg</option>
+          <option value="vitals">Vitals</option>
+          <option value="doctor">Doctor</option>
+          <option value="donation">Donation</option>
+        </select>
+      </div>
+      <div><label>ملاحظات</label><input id="a_notes"></div>
+      <div><label>نشط؟</label><select id="a_active"><option value="true">نعم</option><option value="false">لا</option></select></div>
+      <div style="display:flex; gap:8px; align-items:end">
+        <button onclick="adminUpsertUser()">حفظ/تحديث</button>
+        <button onclick="adminRefreshUsers()">تحديث القائمة</button>
+        <button onclick="adminLockUser(true)"  style="background:#f59e0b">قفل</button>
+        <button onclick="adminLockUser(false)" style="background:#10b981">فتح</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px">تعيين/تغيير كلمة السر</h3>
+    <div class="grid grid-3">
+      <div><label>رقم المستخدم</label><input id="p_uid" placeholder="رقم الموظف"></div>
+      <div><label>كلمة سر جديدة</label><input id="p_pwd" type="password" placeholder="••••••••"></div>
+      <div style="display:flex; gap:8px; align-items:end"><button onclick="adminSetPassword()">تعيين كلمة السر</button></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px">قائمة المستخدمين</h3>
+    <pre id="users_list" style="background:var(--surface-2); padding:10px; border-radius:12px; overflow:auto; max-height:320px; color:var(--text)"></pre>
+  </div>
+</section>

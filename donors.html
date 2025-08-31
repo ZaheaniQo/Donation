@@ -1,0 +1,38 @@
+<section data-page="donors" class="page" style="display:none">
+  <div class="card" id="card_form">
+    <div class="grid grid-2">
+      <div><label>التاريخ</label><input type="date" id="f_date"></div>
+      <div><label>الحملة</label><input id="f_campaign"></div>
+      <div><label>الموقع</label><input id="f_location"></div>
+      <div><label>الاسم</label><input id="f_name" required></div>
+      <div><label>الهوية</label><input id="f_nid" inputmode="numeric" maxlength="20"></div>
+      <div><label>العمر</label><input id="f_age" type="number" min="16" max="65"></div>
+      <div><label>الجنس</label><select id="f_gender"></select></div>
+      <div><label>فصيلة الدم</label><select id="f_bg"></select></div>
+      <div><label>الهاتف</label><input id="f_phone" inputmode="tel"></div>
+      <div><label>الموظف</label><input id="f_staff"></div>
+      <div class="grid" style="grid-column:1/-1"><label>ملاحظات</label><input id="f_notes"></div>
+    </div>
+    <div style="display:flex; gap:8px; margin-top:10px">
+      <button onclick="submitForm()">حفظ المتبرع</button>
+      <div class="muted" id="msg"></div>
+    </div>
+  </div>
+
+  <div class="tools">
+    <input id="q" placeholder="بحث بالاسم/الهاتف/الموقع..." oninput="debounceSearch()">
+    <button onclick="refresh()">تحديث</button>
+  </div>
+
+  <div class="card" style="overflow:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>التاريخ</th><th>الاسم</th><th>الجنس</th><th>فصيلة</th><th>الموقع</th><th>الهاتف</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="muted" id="pager" style="margin-top:6px"></div>
+  </div>
+</section>

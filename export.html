@@ -1,0 +1,12 @@
+<section data-page="export" class="page" style="display:none">
+  <div class="card">
+    <h3 style="margin:0 0 8px">تصدير التقارير</h3>
+    <div class="tools" style="margin-top:6px">
+      <input id="date_export" type="date" style="max-width:220px">
+      <button onclick="exportDaily('pdf')">PDF يومي</button>
+      <button onclick="exportDaily('xlsx')">Excel يومي</button>
+      <button id="btn_final_pdf"  onclick="exportFinal('pdf')">PDF نهائي</button>
+      <button id="btn_final_xlsx" onclick="exportFinal('xlsx')">Excel نهائي</button>
+    </div>
+  </div>
+</section>
